@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Grandma Thread — Felix & Grandma Floating Bubbles</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="overlay-body bg-dark">
+  <!-- Frameless Floating Thread (NO phone bezel, NO app header, NO keyboard) -->
+  <main class="overlay-stage" aria-label="Grandma Rachel Floating Chat Thread">
+    <div class="overlay-column overlay-chat-column" id="threadColumn" aria-live="polite">
+      <!-- Top Floating Notification Banner Slot (Beat 1) -->
+      <div class="overlay-alerts-slot" id="bannerSlot"></div>
+      <!-- Floating Message & Live Drafting Bubbles Container -->
+      <div class="overlay-column" id="chatColumn"></div>
+    </div>
+  </main>
+
+  <!-- Discreet Director's Cue Bar -->
+  <footer class="director-bar overlay-director-bar" aria-label="Director's Cue Bar">
+    <button type="button" class="cue-btn" id="cuePrev" title="Previous Beat (Left Arrow)">
+      ◀ Prev
+    </button>
+    <span class="cue-status" id="cueStatus">0 / 5</span>
+    <button type="button" class="cue-btn" id="cueNext" title="Next Beat (Right Arrow / Spacebar)">
+      Next ▶
+    </button>
+    <span class="cue-divider" aria-hidden="true"></span>
+    <button type="button" class="cue-btn" id="cueBgToggle" title="Toggle Background (B)">
+      <span class="cue-bg-dot" style="background:#121212;"></span>BG: Dark #121212
+    </button>
+    <button type="button" class="cue-btn cue-reset" id="cueReset" title="Reset Scene (R)">
+      ↺ Reset
+    </button>
+  </footer>
+
+  <script>
+    /**
+     * ========================================================================
+     * EDITABLE SCRIPT CONFIGURATION (Grandma Rachel's Phone — Thread with Felix)
+     * Adjust wording, typing indicator durations, and Grandma's keystroke timing.
+     * ========================================================================
+     */
+    const GRANDMA_TYPING_TIMING = {
+      minCharMs: 260, // Slow grandma keystroke floor
+      maxCharMs: 380, // Slow grandma keystroke ceiling
+      backspaceMs: 230, // Backspace erasure cadence
+      sendPauseMs: 520, // Brief pause after finishing before sending bubble
+    };
+
+    const SCRIPT_CONFIG = [
+      {
+        id: "felix-banner",
+        kind: "notification",
+        sender: "Felix",
+        text: "Grandma Do you have the money for my tuition? I need it right away",
+      },
+      {
+        id: "felix-msg-1",
+        kind: "bubble",
+        speaker: "felix",
+        senderLabel: "Felix",
+        typingMs: 0, // Appears immediately as thread opens from notification
+        text: "Grandma Do you have the money for my tuition? I need it right away",
+      },
+      {
+        id: "grandma-msg-1",
+        kind: "drafting-bubble",
+        speaker: "grandma",
+        finalText: "Yes I will send it after im done cooking",
+        // Scripted live drafting: "Yes I will send it after im doen" -> BS "en" -> "ne cookng" -> BS "ng" -> "ing"
+        steps: [
+          { type: "Yes I will send it after im doen" },
+          { pause: 680 },
+          { backspace: 2 },
+          { pause: 280 },
+          { type: "ne cookng" },
+          { pause: 680 },
+          { backspace: 2 },
+          { pause: 280 },
+          { type: "ing" },
+        ],
+      },
+      {
+        id: "felix-msg-2",
+        kind: "bubble",
+        speaker: "felix",
+        typingMs: 2500, // ~2.5s normal typing indicator before Felix replies
+        text: "Alright thanks grandma",
+      },
+      {
+        id: "grandma-msg-2",
+        kind: "drafting-bubble",
+        speaker: "grandma",
+        finalText: "Welcome dear",
+        // Scripted live drafting: "Welcme" -> BS "me" -> "ome daer" -> BS "aer" -> "ear"
+        steps: [
+          { type: "Welcme" },
+          { pause: 640 },
+          { backspace: 2 },
+          { pause: 280 },
+          { type: "ome daer" },
+          { pause: 660 },
+          { backspace: 3 },
+          { pause: 280 },
+          { type: "ear" },
+        ],
+      },
+    ];
+
+    /* Background presets for video compositing / keying */
+    const BG_MODES = [
+      { className: "bg-dark", label: "BG: Dark #121212", dot: "#121212" },
+      { className: "bg-black", label: "BG: Black #000000", dot: "#000000" },
+      { className: "bg-green", label: "BG: Chroma #00FF00", dot: "#00ff00" },
+    ];
+
+    /* ========================================================================
+     * Thread State & Live Drafting Engine
+     * ======================================================================== */
+    const bannerSlot = document.getElementById("bannerSlot");
+    const chatColumn = document.getElementById("chatColumn");
+    const cuePrev = document.getElementById("cuePrev");
+    const cueNext = document.getElementById("cueNext");
+    const cueReset = document.getElementById("cueReset");
+    const cueStatus = document.getElementById("cueStatus");
+    const cueBgToggle = document.getElementById("cueBgToggle");
+
+    const state = {
+      currentBeat: 0, // 0 = blank ready stage; 1..SCRIPT_CONFIG.length
+      bgIndex: 0,
+      timeouts: new Set(),
+      isBusy: false, // True during Felix's 2.5s typing dots or Grandma's live drafting
+      activeTempRow: null,
+      activeBannerEl: null,
+    };
+
+    function scheduleTimeout(fn, delayMs) {
+      const id = window.setTimeout(() => {
+        state.timeouts.delete(id);
+        fn();
+      }, delayMs);
+      state.timeouts.add(id);
+      return id;
+    }
+
+    function clearAllScheduled() {
+      state.timeouts.forEach((id) => window.clearTimeout(id));
+      state.timeouts.clear();
+      if (state.activeTempRow && state.activeTempRow.parentNode) {
+        state.activeTempRow.parentNode.removeChild(state.activeTempRow);
+      }
+      state.activeTempRow = null;
+      state.isBusy = false;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function updateStatus() {
+      cueStatus.textContent = `${state.currentBeat} / ${SCRIPT_CONFIG.length}`;
+    }
+
+    function cycleBackground() {
+      document.body.classList.remove(BG_MODES[state.bgIndex].className);
+      state.bgIndex = (state.bgIndex + 1) % BG_MODES.length;
+      const mode = BG_MODES[state.bgIndex];
+      document.body.classList.add(mode.className);
+      cueBgToggle.innerHTML = `<span class="cue-bg-dot" style="background:${mode.dot};"></span>${mode.label}`;
+    }
+
+    function getRandomGrandmaKeystrokeDelay() {
+      const { minCharMs, maxCharMs } = GRANDMA_TYPING_TIMING;
+      return Math.floor(minCharMs + Math.random() * (maxCharMs - minCharMs + 1));
+    }
+
+    function buildBubbleRow(entry, mode = "final") {
+      const isIncoming = entry.speaker === "felix";
+      const row = document.createElement("div");
+      row.className = `chat-row ${isIncoming ? "incoming" : "outgoing"}`;
+
+      if (isIncoming && mode === "final" && entry.senderLabel) {
+        const label = document.createElement("div");
+        label.className = "chat-sender-label";
+        label.textContent = entry.senderLabel;
+        row.appendChild(label);
+      }
+
+      const bubble = document.createElement("div");
+      if (mode === "typing") {
+        bubble.className = `chat-bubble ${
+          isIncoming ? "chat-bubble-incoming" : "chat-bubble-outgoing"
+        } typing-bubble`;
+        bubble.innerHTML =
+          '<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>';
+      } else if (mode === "drafting") {
+        bubble.className = "chat-bubble chat-drafting-bubble";
+        bubble.innerHTML = `
+          <div class="drafting-meta">Typing…</div>
+          <span class="drafting-text-wrap"></span><span class="drafting-caret" aria-hidden="true"></span>
+        `;
+      } else {
+        bubble.className = `chat-bubble ${
+          isIncoming ? "chat-bubble-incoming" : "chat-bubble-outgoing"
+        }`;
+        bubble.textContent = entry.finalText || entry.text;
+      }
+
+      row.appendChild(bubble);
+      return row;
+    }
+
+    function showTopNotification(entry) {
+      bannerSlot.innerHTML = "";
+      const banner = document.createElement("div");
+      banner.className = "push-banner expandable";
+      banner.style.background = "#ffffff";
+      banner.style.backdropFilter = "none";
+
+      banner.innerHTML = `
+        <div class="push-header">
+          <div class="push-sender-wrap">
+            <span class="push-app-badge badge-sms">💬</span>
+            <span class="push-sender"></span>
+          </div>
+          <div class="push-header-actions">
+            <span class="push-tap-hint">Tap to open</span>
+            <span class="push-time">now</span>
+          </div>
+        </div>
+        <div class="push-body"></div>
+      `;
+
+      banner.querySelector(".push-sender").textContent = entry.sender;
+      banner.querySelector(".push-body").textContent = entry.text;
+
+      banner.addEventListener("click", () => {
+        if (state.currentBeat === 1) {
+          advanceBeat();
+        }
+      });
+
+      bannerSlot.appendChild(banner);
+      state.activeBannerEl = banner;
+
+      window.requestAnimationFrame(() => {
+        banner.classList.add("show", "vibrate");
+      });
+    }
+
+    function removeTopNotification() {
+      bannerSlot.innerHTML = "";
+      state.activeBannerEl = null;
+    }
+
+    function runLiveDraftingBubble(entry, onDone) {
+      state.isBusy = true;
+      const draftRow = buildBubbleRow(entry, "drafting");
+      const textSpan = draftRow.querySelector(".drafting-text-wrap");
+      chatColumn.appendChild(draftRow);
+      state.activeTempRow = draftRow;
+
+      // Expand steps into atomic character / backspace / pause actions
+      const queue = [];
+      entry.steps.forEach((step) => {
+        if (typeof step.type === "string") {
+          for (const ch of step.type) {
+            queue.push({ op: "char", value: ch });
+          }
+        } else if (typeof step.backspace === "number" && step.backspace > 0) {
+          for (let i = 0; i < step.backspace; i += 1) {
+            queue.push({ op: "backspace" });
+          }
+        } else if (typeof step.pause === "number" && step.pause > 0) {
+          queue.push({ op: "pause", value: step.pause });
+        }
+      });
+
+      let currentText = "";
+      let cursor = 0;
+
+      function stepNext() {
+        if (!state.isBusy) return;
+
+        if (cursor >= queue.length) {
+          scheduleTimeout(() => {
+            if (!state.isBusy) return;
+            if (draftRow.parentNode) draftRow.parentNode.removeChild(draftRow);
+            state.activeTempRow = null;
+            state.isBusy = false;
+            onDone();
+          }, GRANDMA_TYPING_TIMING.sendPauseMs);
+          return;
+        }
+
+        const action = queue[cursor];
+        cursor += 1;
+
+        let delay = 0;
+        if (action.op === "pause") {
+          delay = action.value;
+        } else if (action.op === "char") {
+          currentText += action.value;
+          textSpan.textContent = currentText;
+          delay = getRandomGrandmaKeystrokeDelay();
+        } else if (action.op === "backspace") {
+          currentText = currentText.slice(0, -1);
+          textSpan.textContent = currentText;
+          delay =
+            GRANDMA_TYPING_TIMING.backspaceMs + Math.floor(Math.random() * 60);
+        }
+
+        scheduleTimeout(stepNext, delay);
+      }
+
+      scheduleTimeout(stepNext, 280);
+    }
+
+    function commitBeatImmediate(beatIndex) {
+      const entry = SCRIPT_CONFIG[beatIndex - 1];
+      clearAllScheduled();
+
+      if (entry.kind === "notification") {
+        showTopNotification(entry);
+        state.currentBeat = beatIndex;
+        updateStatus();
+        return;
+      }
+
+      // Transitioning from notification to Felix's first chat bubble
+      if (state.activeBannerEl) {
+        removeTopNotification();
+      }
+
+      const row = buildBubbleRow(entry, "final");
+      row.dataset.beatId = entry.id;
+      chatColumn.appendChild(row);
+      state.currentBeat = beatIndex;
+      updateStatus();
+    }
+
+    function advanceBeat() {
+      if (state.currentBeat >= SCRIPT_CONFIG.length && !state.isBusy) return;
+
+      // If currently typing/drafting, pressing cue again immediately finishes & sends that beat
+      if (state.isBusy) {
+        commitBeatImmediate(state.currentBeat);
+        return;
+      }
+
+      const nextBeat = state.currentBeat + 1;
+      const entry = SCRIPT_CONFIG[nextBeat - 1];
+
+      if (entry.kind === "notification") {
+        commitBeatImmediate(nextBeat);
+        return;
+      }
+
+      if (entry.kind === "bubble") {
+        if (state.activeBannerEl) {
+          removeTopNotification();
+        }
+
+        if (entry.typingMs && entry.typingMs > 0) {
+          state.currentBeat = nextBeat;
+          state.isBusy = true;
+          const typingRow = buildBubbleRow(entry, "typing");
+          chatColumn.appendChild(typingRow);
+          state.activeTempRow = typingRow;
+
+          scheduleTimeout(() => {
+            commitBeatImmediate(nextBeat);
+          }, entry.typingMs);
+        } else {
+          commitBeatImmediate(nextBeat);
+        }
+        return;
+      }
+
+      if (entry.kind === "drafting-bubble") {
+        state.currentBeat = nextBeat;
+        runLiveDraftingBubble(entry, () => {
+          commitBeatImmediate(nextBeat);
+        });
+      }
+    }
+
+    function stepBackward() {
+      // If currently typing/drafting, cancel it and return to the previous completed beat
+      if (state.isBusy) {
+        clearAllScheduled();
+        state.currentBeat = Math.max(0, state.currentBeat - 1);
+        updateStatus();
+        return;
+      }
+
+      if (state.currentBeat <= 0) return;
+
+      const currentEntry = SCRIPT_CONFIG[state.currentBeat - 1];
+      if (currentEntry.kind === "notification") {
+        removeTopNotification();
+        state.currentBeat = 0;
+        updateStatus();
+        return;
+      }
+
+      // Remove last chat bubble
+      const lastRow = chatColumn.lastElementChild;
+      if (lastRow) {
+        chatColumn.removeChild(lastRow);
+      }
+      state.currentBeat -= 1;
+
+      // If stepping back from Beat 2 (Felix's first chat bubble) to Beat 1, restore the top banner
+      if (state.currentBeat === 1) {
+        showTopNotification(SCRIPT_CONFIG[0]);
+      }
+
+      updateStatus();
+    }
+
+    function resetThread() {
+      clearAllScheduled();
+      removeTopNotification();
+      chatColumn.innerHTML = "";
+      state.currentBeat = 0;
+      updateStatus();
+    }
+
+    /* Event Listeners */
+    cueNext.addEventListener("click", advanceBeat);
+    cuePrev.addEventListener("click", stepBackward);
+    cueReset.addEventListener("click", resetThread);
+    cueBgToggle.addEventListener("click", cycleBackground);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.code === "Space") {
+        e.preventDefault();
+        advanceBeat();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepBackward();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        resetThread();
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        cycleBackground();
+      }
+    });
+
+    updateStatus();
+  </script>
+</body>
+</html>

@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Overlay Alerts — Meridian Trust Bank Floating Bubbles</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="overlay-body bg-dark">
+  <!-- Frameless Overlay Canvas (No smartphone bezel, no app chrome) -->
+  <main class="overlay-stage" id="overlayStage" aria-label="Floating Notification Bubbles Overlay">
+    <div class="overlay-column overlay-alerts-column" id="alertsColumn" aria-live="polite"></div>
+  </main>
+
+  <!-- Discreet Director's Cue Bar -->
+  <footer class="director-bar overlay-director-bar" aria-label="Director's Cue Bar">
+    <button type="button" class="cue-btn" id="cuePrev" title="Previous Alert (Left Arrow)">
+      ◀ Prev
+    </button>
+    <span class="cue-status" id="cueStatus">0 / 5</span>
+    <button type="button" class="cue-btn" id="cueNext" title="Next Alert (Right Arrow / Spacebar)">
+      Next ▶
+    </button>
+    <span class="cue-divider" aria-hidden="true"></span>
+    <button type="button" class="cue-btn" id="cueBgToggle" title="Toggle Background (B)">
+      <span class="cue-bg-dot" id="cueBgDot" style="background:#121212;"></span>BG: Dark #121212
+    </button>
+    <button type="button" class="cue-btn cue-reset" id="cueReset" title="Reset Alerts (R)">
+      ↺ Reset
+    </button>
+  </footer>
+
+  <script>
+    /**
+     * ========================================================================
+     * EDITABLE ALERT SEQUENCE
+     * Add, remove, or edit floating notification/SMS cards below.
+     *   - sender:      Title shown in the notification header
+     *   - badgeType:   "sms" (green), "bank" (navy/gold M), or "alert" (red !)
+     *   - expandable:  true = starts collapsed with "Tap to expand", click to open
+     *   - preview:     Collapsed single-line text when expandable is true
+     *   - text:        Full body text
+     *   - url:         Optional clickable/highlighted URL appended to body
+     *   - highlightOtp:Optional OTP code to bold in navy
+     *   - vibrate:     Play subtle entrance shake
+     *   - delayMs:     Optional delay after cue trigger (0 = instant on cue)
+     * ========================================================================
+     */
+    const ALERT_SEQUENCE = [
+      {
+        sender: "BANK-SECURITY",
+        badgeType: "sms",
+        expandable: true,
+        preview:
+          "URGENT ADVISORY: Unusual login attempt detected. Your account will be...",
+        text: "URGENT ADVISORY: Unusual login attempt detected. Your account will be permanently frozen in 30 minutes to prevent fraud. Verify your identity immediately to keep your funds active: ",
+        url: "http://secure-bank-verify-update.net",
+        vibrate: true,
+        delayMs: 0,
+      },
+      {
+        sender: "MeridianBank",
+        badgeType: "sms",
+        expandable: true,
+        preview: "Your OTP is 849201. Do NOT share this code...",
+        text: "Your OTP is 849201. Do NOT share this code with anyone. Bank staff will never ask for this.",
+        highlightOtp: "849201",
+        vibrate: true,
+        delayMs: 0,
+      },
+      {
+        sender: "MeridianBank",
+        badgeType: "bank",
+        expandable: false,
+        text: "InstaPay Transfer of ₱1,000.00 completed to External Account.",
+        vibrate: true,
+        delayMs: 0,
+      },
+      {
+        sender: "MeridianBank",
+        badgeType: "bank",
+        expandable: false,
+        text: "InstaPay Transfer of ₱850.00 completed to External Account.",
+        vibrate: true,
+        delayMs: 0,
+      },
+      {
+        sender: "MeridianBank",
+        badgeType: "alert",
+        expandable: false,
+        text: "Security Alert: Your available balance is now ₱0.00.",
+        vibrate: true,
+        delayMs: 0,
+      },
+    ];
+
+    /* Background presets for video compositing / keying */
+    const BG_MODES = [
+      { className: "bg-dark", label: "BG: Dark #121212", dot: "#121212" },
+      { className: "bg-black", label: "BG: Black #000000", dot: "#000000" },
+      { className: "bg-green", label: "BG: Chroma #00FF00", dot: "#00ff00" },
+    ];
+
+    /* ========================================================================
+     * Overlay State & Rendering
+     * ======================================================================== */
+    const alertsColumn = document.getElementById("alertsColumn");
+    const overlayStage = document.getElementById("overlayStage");
+    const cuePrev = document.getElementById("cuePrev");
+    const cueNext = document.getElementById("cueNext");
+    const cueReset = document.getElementById("cueReset");
+    const cueStatus = document.getElementById("cueStatus");
+    const cueBgToggle = document.getElementById("cueBgToggle");
+
+    const state = {
+      shownCount: 0,
+      bgIndex: 0,
+      pendingTimeoutId: null,
+    };
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function updateStatus() {
+      cueStatus.textContent = `${state.shownCount} / ${ALERT_SEQUENCE.length}`;
+    }
+
+    function cycleBackground() {
+      document.body.classList.remove(BG_MODES[state.bgIndex].className);
+      state.bgIndex = (state.bgIndex + 1) % BG_MODES.length;
+      const mode = BG_MODES[state.bgIndex];
+      document.body.classList.add(mode.className);
+      cueBgToggle.innerHTML = `<span class="cue-bg-dot" style="background:${mode.dot};"></span>${mode.label}`;
+    }
+
+    function buildFullBodyHtml(item) {
+      let html = escapeHtml(item.text);
+
+      if (item.highlightOtp) {
+        const safeOtp = escapeHtml(item.highlightOtp);
+        html = html.replace(
+          safeOtp,
+          `<span class="push-otp-code">${safeOtp}</span>`
+        );
+      }
+
+      if (item.url) {
+        const safeUrl = escapeHtml(item.url);
+        html += `<a href="#verify" class="push-link">${safeUrl}</a>`;
+      }
+
+      return html;
+    }
+
+    function createAlertCard(item) {
+      const card = document.createElement("div");
+      card.className = "push-banner";
+      if (item.expandable) {
+        card.classList.add("expandable");
+      }
+
+      let badgeLabel = "💬";
+      if (item.badgeType === "bank") badgeLabel = "M";
+      if (item.badgeType === "alert") badgeLabel = "!";
+
+      const fullHtml = buildFullBodyHtml(item);
+      const tapHintHtml = item.expandable
+        ? `<span class="push-tap-hint">Tap to expand</span>`
+        : "";
+      const closeBtnHtml = item.expandable
+        ? `<button type="button" class="push-close-btn" aria-label="Collapse notification">&times;</button>`
+        : "";
+
+      const bodyMarkup = item.expandable
+        ? `<span class="push-preview-text">${escapeHtml(item.preview || item.text)}</span>
+           <div class="push-full-text"><div class="push-full-text-inner">${fullHtml}</div></div>`
+        : fullHtml;
+
+      card.innerHTML = `
+        <div class="push-header">
+          <div class="push-sender-wrap">
+            <span class="push-app-badge badge-${item.badgeType}">${badgeLabel}</span>
+            <span class="push-sender"></span>
+          </div>
+          <div class="push-header-actions">
+            ${tapHintHtml}
+            <span class="push-time">now</span>
+            ${closeBtnHtml}
+          </div>
+        </div>
+        <div class="push-body">${bodyMarkup}</div>
+      `;
+
+      card.querySelector(".push-sender").textContent = item.sender;
+
+      const linkEl = card.querySelector(".push-link");
+      if (linkEl) {
+        linkEl.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+      }
+
+      const closeBtn = card.querySelector(".push-close-btn");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          card.classList.remove("is-expanded");
+        });
+      }
+
+      if (item.expandable) {
+        card.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (e.target.closest(".push-link")) return;
+          card.classList.toggle("is-expanded");
+        });
+      }
+
+      return card;
+    }
+
+    function showNextAlert() {
+      if (state.pendingTimeoutId !== null) {
+        window.clearTimeout(state.pendingTimeoutId);
+        state.pendingTimeoutId = null;
+      }
+
+      if (state.shownCount >= ALERT_SEQUENCE.length) return;
+
+      const item = ALERT_SEQUENCE[state.shownCount];
+      const render = () => {
+        const card = createAlertCard(item);
+        alertsColumn.appendChild(card);
+
+        window.requestAnimationFrame(() => {
+          card.classList.add("show");
+          if (item.vibrate) card.classList.add("vibrate");
+        });
+
+        state.shownCount += 1;
+        updateStatus();
+      };
+
+      if (item.delayMs && item.delayMs > 0) {
+        state.pendingTimeoutId = window.setTimeout(() => {
+          state.pendingTimeoutId = null;
+          render();
+        }, item.delayMs);
+      } else {
+        render();
+      }
+    }
+
+    function stepBackward() {
+      if (state.pendingTimeoutId !== null) {
+        window.clearTimeout(state.pendingTimeoutId);
+        state.pendingTimeoutId = null;
+      }
+
+      if (state.shownCount <= 0) return;
+      const lastCard = alertsColumn.lastElementChild;
+      if (lastCard) {
+        alertsColumn.removeChild(lastCard);
+      }
+      state.shownCount -= 1;
+      updateStatus();
+    }
+
+    function resetAlerts() {
+      if (state.pendingTimeoutId !== null) {
+        window.clearTimeout(state.pendingTimeoutId);
+        state.pendingTimeoutId = null;
+      }
+      alertsColumn.innerHTML = "";
+      state.shownCount = 0;
+      updateStatus();
+    }
+
+    /* Event Listeners */
+    cueNext.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showNextAlert();
+    });
+
+    cuePrev.addEventListener("click", (e) => {
+      e.stopPropagation();
+      stepBackward();
+    });
+
+    cueReset.addEventListener("click", (e) => {
+      e.stopPropagation();
+      resetAlerts();
+    });
+
+    cueBgToggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cycleBackground();
+    });
+
+    // Clicking empty stage advances cue without interfering with card expand clicks
+    overlayStage.addEventListener("click", (e) => {
+      if (e.target.closest(".push-banner") || e.target.closest(".director-bar")) {
+        return;
+      }
+      showNextAlert();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.code === "Space") {
+        e.preventDefault();
+        showNextAlert();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepBackward();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        resetAlerts();
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        cycleBackground();
+      }
+    });
+
+    updateStatus();
+  </script>
+</body>
+</html>

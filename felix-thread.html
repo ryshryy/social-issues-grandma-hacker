@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Felix Thread — School Cashier Floating Bubbles</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="overlay-body bg-dark">
+  <!-- Frameless Floating Chat Thread (NO phone bezel, NO app header, NO keyboard) -->
+  <main class="overlay-stage" aria-label="Felix Floating Chat Thread">
+    <div class="overlay-column overlay-chat-column" id="chatColumn" aria-live="polite"></div>
+  </main>
+
+  <!-- Discreet Director's Cue Bar -->
+  <footer class="director-bar overlay-director-bar" aria-label="Director's Cue Bar">
+    <button type="button" class="cue-btn" id="cuePrev" title="Previous Beat (Left Arrow)">
+      ◀ Prev
+    </button>
+    <span class="cue-status" id="cueStatus">0 / 4</span>
+    <button type="button" class="cue-btn" id="cueNext" title="Next Beat (Right Arrow / Spacebar)">
+      Next ▶
+    </button>
+    <button type="button" class="cue-btn" id="cueAuto" title="Auto-Play Full Thread (P)">
+      ▶ Auto
+    </button>
+    <span class="cue-divider" aria-hidden="true"></span>
+    <button type="button" class="cue-btn" id="cueBgToggle" title="Toggle Background (B)">
+      <span class="cue-bg-dot" style="background:#121212;"></span>BG: Dark #121212
+    </button>
+    <button type="button" class="cue-btn cue-reset" id="cueReset" title="Reset Scene (R)">
+      ↺ Reset
+    </button>
+  </footer>
+
+  <script>
+    /**
+     * ========================================================================
+     * EDITABLE SCRIPT CONFIGURATION (Felix's Phone — School Cashier Thread)
+     * Adjust the tuition due time, wording, or typing indicator delays below.
+     * ========================================================================
+     */
+    const DUE_TIME = "5:00 PM";
+
+    const SCRIPT_CONFIG = [
+      {
+        speaker: "cashier",
+        senderLabel: "School Cashier",
+        typingMs: 0, // Opens directly with Cashier's incoming message
+        autoPauseAfterMs: 1200, // Used only if "Auto" playback is toggled on
+        text: `Excuse Mr. Dinopol, today is your school tuition due date around ${DUE_TIME}.`,
+      },
+      {
+        speaker: "felix",
+        typingMs: 2200, // ~2.2s natural right-aligned typing delay before Felix sends
+        autoPauseAfterMs: 1100,
+        text: "Yes I understand I will take care of it today.",
+      },
+      {
+        speaker: "cashier",
+        typingMs: 2500, // ~2.5s natural left-aligned typing delay from School Cashier
+        autoPauseAfterMs: 1300,
+        text: "Very well, quick reminder if you can’t manage to settle this today your enrollment will be put on hold.",
+      },
+      {
+        speaker: "felix",
+        typingMs: 1800, // ~1.8s natural right-aligned typing delay before "Understood."
+        autoPauseAfterMs: 0,
+        text: "Understood.",
+      },
+    ];
+
+    /* Background presets for video compositing / keying */
+    const BG_MODES = [
+      { className: "bg-dark", label: "BG: Dark #121212", dot: "#121212" },
+      { className: "bg-black", label: "BG: Black #000000", dot: "#000000" },
+      { className: "bg-green", label: "BG: Chroma #00FF00", dot: "#00ff00" },
+    ];
+
+    /* ========================================================================
+     * Thread State & Cue Controller
+     * ======================================================================== */
+    const chatColumn = document.getElementById("chatColumn");
+    const cuePrev = document.getElementById("cuePrev");
+    const cueNext = document.getElementById("cueNext");
+    const cueAuto = document.getElementById("cueAuto");
+    const cueReset = document.getElementById("cueReset");
+    const cueStatus = document.getElementById("cueStatus");
+    const cueBgToggle = document.getElementById("cueBgToggle");
+
+    const state = {
+      shownCount: 0,
+      bgIndex: 0,
+      isTyping: false,
+      typingTimerId: null,
+      autoTimerId: null,
+      isAutoPlaying: false,
+      activeTypingRow: null,
+      hasShownCashierLabel: false,
+    };
+
+    function updateStatus() {
+      cueStatus.textContent = `${state.shownCount} / ${SCRIPT_CONFIG.length}`;
+    }
+
+    function updateAutoButton() {
+      cueAuto.textContent = state.isAutoPlaying ? "⏸ Pause" : "▶ Auto";
+    }
+
+    function stopAutoPlay() {
+      state.isAutoPlaying = false;
+      if (state.autoTimerId !== null) {
+        window.clearTimeout(state.autoTimerId);
+        state.autoTimerId = null;
+      }
+      updateAutoButton();
+    }
+
+    function cycleBackground() {
+      document.body.classList.remove(BG_MODES[state.bgIndex].className);
+      state.bgIndex = (state.bgIndex + 1) % BG_MODES.length;
+      const mode = BG_MODES[state.bgIndex];
+      document.body.classList.add(mode.className);
+      cueBgToggle.innerHTML = `<span class="cue-bg-dot" style="background:${mode.dot};"></span>${mode.label}`;
+    }
+
+    function clearTypingIndicator() {
+      if (state.typingTimerId !== null) {
+        window.clearTimeout(state.typingTimerId);
+        state.typingTimerId = null;
+      }
+      if (state.activeTypingRow && state.activeTypingRow.parentNode) {
+        state.activeTypingRow.parentNode.removeChild(state.activeTypingRow);
+      }
+      state.activeTypingRow = null;
+      state.isTyping = false;
+    }
+
+    function buildBubbleRow(entry, isTypingOnly = false) {
+      const isIncoming = entry.speaker === "cashier";
+      const row = document.createElement("div");
+      row.className = `chat-row ${isIncoming ? "incoming" : "outgoing"}`;
+
+      if (isIncoming && !isTypingOnly && !state.hasShownCashierLabel) {
+        const label = document.createElement("div");
+        label.className = "chat-sender-label";
+        label.textContent = entry.senderLabel || "School Cashier";
+        row.appendChild(label);
+        state.hasShownCashierLabel = true;
+      }
+
+      const bubble = document.createElement("div");
+      bubble.className = `chat-bubble ${
+        isIncoming ? "chat-bubble-incoming" : "chat-bubble-outgoing"
+      }`;
+
+      if (isTypingOnly) {
+        bubble.classList.add("typing-bubble");
+        bubble.innerHTML =
+          '<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>';
+      } else {
+        bubble.textContent = entry.text;
+      }
+
+      row.appendChild(bubble);
+      return row;
+    }
+
+    function commitNextBubble() {
+      if (state.shownCount >= SCRIPT_CONFIG.length) {
+        stopAutoPlay();
+        return;
+      }
+
+      const entry = SCRIPT_CONFIG[state.shownCount];
+      clearTypingIndicator();
+
+      const row = buildBubbleRow(entry, false);
+      chatColumn.appendChild(row);
+      state.shownCount += 1;
+      updateStatus();
+
+      if (state.isAutoPlaying) {
+        if (state.shownCount >= SCRIPT_CONFIG.length) {
+          stopAutoPlay();
+        } else {
+          const pauseMs = entry.autoPauseAfterMs || 1000;
+          state.autoTimerId = window.setTimeout(() => {
+            state.autoTimerId = null;
+            triggerNextBeat();
+          }, pauseMs);
+        }
+      }
+    }
+
+    function triggerNextBeat() {
+      if (state.shownCount >= SCRIPT_CONFIG.length) {
+        stopAutoPlay();
+        return;
+      }
+
+      // Pressing cue again while typing dots are visible immediately reveals the bubble
+      if (state.isTyping) {
+        commitNextBubble();
+        return;
+      }
+
+      const entry = SCRIPT_CONFIG[state.shownCount];
+      const typingMs = typeof entry.typingMs === "number" ? entry.typingMs : 0;
+
+      if (typingMs <= 0) {
+        commitNextBubble();
+        return;
+      }
+
+      state.isTyping = true;
+      state.activeTypingRow = buildBubbleRow(entry, true);
+      chatColumn.appendChild(state.activeTypingRow);
+
+      state.typingTimerId = window.setTimeout(() => {
+        commitNextBubble();
+      }, typingMs);
+    }
+
+    function stepBackward() {
+      stopAutoPlay();
+
+      if (state.isTyping) {
+        clearTypingIndicator();
+        return;
+      }
+
+      if (state.shownCount <= 0) return;
+      const lastRow = chatColumn.lastElementChild;
+      if (lastRow) {
+        if (lastRow.querySelector(".chat-sender-label")) {
+          state.hasShownCashierLabel = false;
+        }
+        chatColumn.removeChild(lastRow);
+      }
+      state.shownCount -= 1;
+      updateStatus();
+    }
+
+    function resetThread() {
+      stopAutoPlay();
+      clearTypingIndicator();
+      chatColumn.innerHTML = "";
+      state.shownCount = 0;
+      state.hasShownCashierLabel = false;
+      updateStatus();
+    }
+
+    function toggleAutoPlay() {
+      if (state.isAutoPlaying) {
+        stopAutoPlay();
+        return;
+      }
+      if (state.shownCount >= SCRIPT_CONFIG.length) {
+        resetThread();
+      }
+      state.isAutoPlaying = true;
+      updateAutoButton();
+      if (!state.isTyping) {
+        triggerNextBeat();
+      }
+    }
+
+    /* Event Listeners */
+    cueNext.addEventListener("click", () => {
+      stopAutoPlay();
+      triggerNextBeat();
+    });
+    cuePrev.addEventListener("click", stepBackward);
+    cueAuto.addEventListener("click", toggleAutoPlay);
+    cueReset.addEventListener("click", resetThread);
+    cueBgToggle.addEventListener("click", cycleBackground);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.code === "Space") {
+        e.preventDefault();
+        stopAutoPlay();
+        triggerNextBeat();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepBackward();
+      } else if (e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        toggleAutoPlay();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        resetThread();
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        cycleBackground();
+      }
+    });
+
+    updateStatus();
+  </script>
+</body>
+</html>
